@@ -32,9 +32,18 @@ def get_page(conn, slug):
 
 def register_page(conn, data):
     return conn.execute("""
-        INSERT INTO campus_pages (slug, title, summary, destination)
-        VALUES (%(slug)s, %(title)s, %(summary)s, %(destination)s) RETURNING *
+        INSERT INTO campus_pages (slug, title, summary, destination, size_bytes)
+        VALUES (%(slug)s, %(title)s, %(summary)s, %(destination)s, %(size_bytes)s) RETURNING *
     """, data.model_dump()).fetchone()
+
+
+def resize_page(conn, slug, size_bytes):
+    row = conn.execute("""
+        UPDATE campus_pages SET size_bytes = %s WHERE slug = %s RETURNING *
+    """, (size_bytes, slug)).fetchone()
+    if row is None:
+        raise DomainError(404, "校园页面不存在")
+    return row
 
 
 def corpus(conn, suite_code):

@@ -37,7 +37,7 @@ def register(conn, change):
 def judgments(conn, code):
     state(conn, code)
     return conn.execute("""
-        SELECT q.query, j.page_slug, j.relevance
+        SELECT q.query, q.inquiry_count, j.page_slug, j.relevance
         FROM suite_queries q JOIN page_judgments j ON j.query_id = q.id
         WHERE q.suite_code = %s ORDER BY q.query, j.page_slug
     """, (code,)).fetchall()
@@ -49,15 +49,42 @@ def judge(conn, code, item):
     query = normalize(item.query)
     if not tokens(query):
         raise DomainError(422, "标注查询至少需要一个有效词项")
-    conn.execute("""
-        INSERT INTO suite_queries (suite_code, query) VALUES (%s, %s) ON CONFLICT DO NOTHING
-    """, (code, query))
+    if item.inquiry_count is None:
+        conn.execute("""
+            INSERT INTO suite_queries (suite_code, query) VALUES (%s, %s)
+            ON CONFLICT (suite_code, query) DO NOTHING
+        """, (code, query))
+    else:
+        conn.execute("""
+            INSERT INTO suite_queries (suite_code, query, inquiry_count) VALUES (%s, %s, %s)
+            ON CONFLICT (suite_code, query) DO UPDATE SET inquiry_count = EXCLUDED.inquiry_count
+        """, (code, query, item.inquiry_count))
+    current = conn.execute("""
+        SELECT inquiry_count FROM suite_queries WHERE suite_code = %s AND query = %s
+    """, (code, query)).fetchone()
     return conn.execute("""
         INSERT INTO page_judgments (query_id, page_slug, relevance)
         SELECT id, %s, %s FROM suite_queries WHERE suite_code = %s AND query = %s
         ON CONFLICT (query_id, page_slug) DO UPDATE SET relevance = EXCLUDED.relevance
-        RETURNING %s::text AS query, page_slug, relevance
-    """, (item.page_slug, item.relevance, code, query, query)).fetchone()
+        RETURNING %s::text AS query, %s AS inquiry_count, page_slug, relevance
+    """, (
+        item.page_slug, item.relevance, code, query, query, current["inquiry_count"],
+    )).fetchone()
+
+
+def set_inquiries(conn, code, query, count):
+    """Adjust the consultation volume for an existing query; allowed while editing or frozen."""
+    state(conn, code)
+    normalized = normalize(query)
+    if not tokens(normalized):
+        raise DomainError(422, "查询至少需要一个有效词项")
+    row = conn.execute("""
+        UPDATE suite_queries SET inquiry_count = %s
+        WHERE suite_code = %s AND query = %s RETURNING id
+    """, (count, code, normalized)).fetchone()
+    if row is None:
+        raise DomainError(404, "该标注集没有这条查询")
+    return suites_info(conn, code)
 
 
 def freeze(conn, code):
